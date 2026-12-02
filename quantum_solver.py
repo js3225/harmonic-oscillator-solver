@@ -1,186 +1,84 @@
+
+from math import factorial
 import numpy as np
 import matplotlib.pyplot as plt
-from matplotlib.animation import FuncAnimation, PillowWriter
-
-# Natural units: hbar = 1, m = 1
-hbar = 1.0
-m = 1.0
 
 
-def solve_harmonic_oscillator(n_states=4):
-    """Solve the 1D TISE for V(x) = 0.5 * m * omega^2 * x^2 via finite differences."""
-    omega = 1.0
-    x = np.linspace(-7.0, 7.0, 600)
+def exact_harmonic_oscillator_state(n: int, x: np.ndarray) -> np.ndarray:
+    """Analytical normalised eigenstate psi_n(x) for the 1D harmonic oscillator."""
+    norm = 1.0 / np.sqrt((2.0**n) * factorial(n) * np.sqrt(np.pi))
+    coeffs = [0] * n + [1]
+    H_n = np.polynomial.hermite.hermval(x, coeffs)
+    return norm * H_n * np.exp(-0.5 * x**2)
+
+
+def solve_1d_schrodinger(L: float = 8.0, N: int = 1000):
+    """Build and diagonalise the discrete Hamiltonian H = T + V on (-L, L)."""
+    # Interior grid points with Dirichlet boundary conditions psi(-L) = psi(L) = 0
+    grid = np.linspace(-L, L, N + 2)
+    x = grid[1:-1]
     dx = x[1] - x[0]
-    V = 0.5 * m * (omega**2) * (x**2)
 
-    # Tridiagonal Hamiltonian matrix: H = -hbar^2/(2m) d^2/dx^2 + V(x)
-    diag = (hbar**2) / (m * dx**2) + V
-    off_diag = -0.5 * (hbar**2) / (m * dx**2) * np.ones(len(x) - 1)
-    H = np.diag(diag) + np.diag(off_diag, k=1) + np.diag(off_diag, k=-1)
+    # Symmetric tridiagonal kinetic energy matrix T = -1/2 d^2/dx^2
+    main_diag = np.full(N, 1.0 / dx**2)
+    off_diag = np.full(N - 1, -0.5 / dx**2)
+    T = np.diag(main_diag) + np.diag(off_diag, k=1) + np.diag(off_diag, k=-1)
 
-    eigvals, eigvecs = np.linalg.eigh(H)
-    eigvecs = eigvecs / np.sqrt(dx)  # Normalize: integral |psi_n|^2 dx = 1
+    # Diagonal potential energy matrix V(x) = 1/2 x^2
+    V_x = 0.5 * x**2
+    V = np.diag(V_x)
 
-    # Fix sign convention so central lobe/peak starts positive
-    for n in range(n_states):
-        if eigvecs[len(x) // 2 + 10, n] < 0:
-            eigvecs[:, n] *= -1.0
+    # Solve H psi = E psi using NumPy's Hermitian eigensolver
+    H = T + V
+    energies, eigenvectors = np.linalg.eigh(H)
 
-    return x, V, eigvals[:n_states], eigvecs[:, :n_states]
+    # Normalise eigenvectors with respect to the L^2 grid inner product
+    states = np.zeros_like(eigenvectors)
+    for n in range(N):
+        psi = eigenvectors[:, n]
+        states[:, n] = psi / np.sqrt(np.sum(psi**2) * dx)
 
-
-def analytical_transmission(k_arr, V0, width):
-    """Exact Chapter 2 plane-wave transmission coefficient T(E) across a rectangular barrier."""
-    T_vals = np.zeros_like(k_arr)
-    for idx, kv in enumerate(k_arr):
-        E = (hbar**2 * kv**2) / (2.0 * m)
-        if E <= 1e-12:
-            T_vals[idx] = 0.0
-        elif E < V0:
-            kappa = np.sqrt(2.0 * m * (V0 - E)) / hbar
-            T_vals[idx] = 1.0 / (
-                1.0 + (V0**2 * np.sinh(kappa * width) ** 2) / (4.0 * E * (V0 - E))
-            )
-        elif np.isclose(E, V0):
-            T_vals[idx] = 1.0 / (1.0 + (m * V0 * width**2) / (2.0 * hbar**2))
-        else:
-            q = np.sqrt(2.0 * m * (E - V0)) / hbar
-            T_vals[idx] = 1.0 / (
-                1.0 + (V0**2 * np.sin(q * width) ** 2) / (4.0 * E * (E - V0))
-            )
-    return T_vals
+    return x, V_x, energies, states
 
 
-def simulate_barrier_tunnelling():
-    """Evolve a Gaussian wavepacket hitting a rectangular barrier (E0 < V0)."""
-    N = 2048
-    L_box = 200.0
-    x = np.linspace(-L_box / 2, L_box / 2, N, endpoint=False)
-    dx = x[1] - x[0]
-    k = 2.0 * np.pi * np.fft.fftfreq(N, d=dx)
+def main():
+    x, V_x, energies, states = solve_1d_schrodinger(L=8.0, N=1000)
 
-    # Rectangular barrier V(x) = V0 on [0, 2]
-    V0 = 2.0
-    barrier_mask = (x >= 0.0) & (x < 2.0)
-    width = np.sum(barrier_mask) * dx
-    V = np.where(barrier_mask, V0, 0.0)
+    # 1. Print numerical vs. analytical energy eigenvalues
+    print(f"{'n':<4} {'Numerical E_n':<16} {'Exact E_n':<12} {'Abs Error':<12}")
+    print("-" * 46)
+    for n in range(6):
+        exact_E = n + 0.5
+        err = abs(energies[n] - exact_E)
+        print(f"{n:<4} {energies[n]:<16.8f} {exact_E:<12.4f} {err:<12.2e}")
 
-    # Initial right-moving Gaussian wavepacket with mean energy E0 = 1.53 < V0 = 2.0
-    x0, sigma, k0 = -30.0, 4.0, 1.75
-    psi0 = (
-        (2.0 * np.pi * sigma**2) ** (-0.25)
-        * np.exp(-((x - x0) ** 2) / (4.0 * sigma**2))
-        * np.exp(1j * k0 * x)
-    )
-    psi0 /= np.sqrt(np.sum(np.abs(psi0) ** 2) * dx)
+    # 2. Plot lowest four eigenstates shifted by their energy levels
+    fig, ax = plt.subplots(figsize=(8, 5.5))
+    ax.plot(x, V_x, color="black", linewidth=1.4, label=r"$V(x) = \frac{1}{2}x^2$")
 
-    # Unitary Split-Step Fourier propagator
-    dt = 0.02
-    steps = 1600
-    exp_V_half = np.exp(-0.5j * V * dt / hbar)
-    exp_T = np.exp(-0.5j * (hbar * k**2 / m) * dt)
+    for n in range(4):
+        psi_num = states[:, n]
+        psi_exact = exact_harmonic_oscillator_state(n, x)
 
-    psi = psi0.copy()
-    frames = []
-    times = []
+        # Align arbitrary eigenvector sign (+/- 1) with the analytical wavefunction
+        if np.dot(psi_num, psi_exact) < 0:
+            psi_num = -psi_num
 
-    for step in range(steps):
-        psi = exp_V_half * psi
-        psi = np.fft.ifft(exp_T * np.fft.fft(psi))
-        psi = exp_V_half * psi
+        E_n = energies[n]
+        ax.axhline(E_n, color="grey", linestyle=":", linewidth=0.8)
+        line = ax.plot(x, E_n + 0.45 * psi_num, linewidth=1.8, label=rf"$n={n}$ ($E_{n}={E_n:.4f}$)")
+        ax.plot(x, E_n + 0.45 * psi_exact, linestyle="--", color=line[0].get_color(), alpha=0.85)
 
-        if step % 20 == 0:
-            frames.append(np.abs(psi) ** 2)
-            times.append(step * dt)
-
-    # Compute numerical reflection R, transmission T, and wavepacket-averaged exact T
-    norm = np.sum(np.abs(psi) ** 2) * dx
-    R_num = np.sum(np.abs(psi[x < 0.0]) ** 2) * dx
-    T_num = np.sum(np.abs(psi[x >= 2.0]) ** 2) * dx
-
-    dk = k[1] - k[0]
-    psi_k0 = np.fft.fft(psi0) * dx / np.sqrt(2.0 * np.pi)
-    T_theory = np.sum((np.abs(psi_k0) ** 2) * analytical_transmission(k, V0, width)) * dk
-
-    return x, V, psi0, psi, norm, R_num, T_num, T_theory, frames, times
+    ax.set_xlim(-4.5, 4.5)
+    ax.set_ylim(0.0, 4.3)
+    ax.set_xlabel(r"Position $x$")
+    ax.set_ylabel(r"Energy $E$ / Shifted Wavefunction $\psi_n(x)$")
+    ax.set_title("1D Quantum Harmonic Oscillator: Finite-Difference vs. Analytical States")
+    ax.legend(loc="upper right", frameon=True)
+    plt.tight_layout()
+    plt.savefig("harmonic_oscillator_bound_states.png", dpi=200)
+    plt.show()
 
 
 if __name__ == "__main__":
-    # Run Part 1: Harmonic Oscillator Eigenstates
-    x_ho, V_ho, eigvals, eigvecs = solve_harmonic_oscillator(n_states=4)
-    print("Harmonic Oscillator Eigenvalues (Numerical vs Exact):")
-    for n, E in enumerate(eigvals):
-        print(f"  n = {n}: E_num = {E:.5f} | E_exact = {n + 0.5:.5f}")
-
-    # Run Part 2: Wavepacket Quantum Tunnelling
-    x, V, psi0, psi_f, norm, R_num, T_num, T_theory, frames, times = (
-        simulate_barrier_tunnelling()
-    )
-    print("\nBarrier Scattering Verification (E0 = 1.53 < V0 = 2.00):")
-    print(f"  Norm conserved: {norm:.12f}")
-    print(f"  R_num = {R_num:.5f}, T_num = {T_num:.5f}, R + T = {R_num + T_num:.5f}")
-    print(f"  T_theory (Chapter 2 exact formula integrated over packet) = {T_theory:.5f}")
-
-    # Save 2-panel summary figure
-    fig, axes = plt.subplots(1, 2, figsize=(12.5, 4.5), dpi=200)
-
-    # Left Panel: Harmonic Oscillator Bound States
-    ax1 = axes[0]
-    ax1.plot(x_ho, V_ho, color="black", lw=1.5, label="$V(x) = \\frac{1}{2}m\\omega^2 x^2$")
-    colors = ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728"]
-    for n in range(4):
-        E_n = eigvals[n]
-        ax1.axhline(E_n, color=colors[n], ls="--", lw=0.9, alpha=0.7)
-        ax1.plot(
-            x_ho,
-            E_n + 0.55 * eigvecs[:, n],
-            color=colors[n],
-            lw=1.6,
-            label=f"$n={n}$ ($E_{n}={E_n:.3f}$)",
-        )
-    ax1.set_xlim(-4.5, 4.5)
-    ax1.set_ylim(0, 4.6)
-    ax1.set_title("Quantum Harmonic Oscillator Bound States")
-    ax1.set_xlabel("Position $x$")
-    ax1.set_ylabel("Energy / Shifted Eigenstate $\\psi_n(x)$")
-    ax1.legend(loc="upper right", fontsize=8.5)
-
-    # Right Panel: Wavepacket Scattering & Tunnelling
-    ax2 = axes[1]
-    ax2.plot(x, np.abs(psi0) ** 2, color="gray", ls="--", lw=1.2, label="$|\\psi(x, 0)|^2$ (Incident)")
-    ax2.plot(x, np.abs(psi_f) ** 2, color="#1f77b4", lw=1.6, label=f"$|\\psi(x, T)|^2$ ($R={R_num:.3f}, T={T_num:.3f}$)")
-    ax2.fill_between(x, 0, 0.08 * V, color="crimson", alpha=0.25, label="Barrier $V_0 = 2.0$ ($E_0 < V_0$)")
-    ax2.set_xlim(-65, 65)
-    ax2.set_ylim(0, 0.14)
-    ax2.set_title("1D Wavepacket Tunnelling Across a Rectangular Barrier")
-    ax2.set_xlabel("Position $x$")
-    ax2.set_ylabel("Probability Density $|\\psi(x, t)|^2$")
-    ax2.legend(loc="upper right", fontsize=8.5)
-
-    plt.tight_layout()
-    plt.savefig("quantum_summary.png")
-    plt.close()
-
-    # Save animated GIF of wavepacket tunnelling
-    fig, ax = plt.subplots(figsize=(7, 3.6), dpi=120)
-    ax.fill_between(x, 0, 0.08 * V, color="crimson", alpha=0.25, label="Potential Barrier ($E_0 < V_0$)")
-    (line,) = ax.plot(x, frames[0], color="#1f77b4", lw=1.8, label="$|\\psi(x,t)|^2$")
-    time_label = ax.text(0.03, 0.88, "", transform=ax.transAxes, fontsize=10)
-    ax.set_xlim(-65, 65)
-    ax.set_ylim(0, 0.14)
-    ax.set_xlabel("Position $x$")
-    ax.set_ylabel("Probability Density $|\\psi(x,t)|^2$")
-    ax.set_title("Time-Dependent Schrödinger Equation: Quantum Tunnelling")
-    ax.legend(loc="upper right", fontsize=8.5)
-    plt.tight_layout()
-
-    def update(i):
-        line.set_ydata(frames[i])
-        time_label.set_text(f"$t = {times[i]:.1f}$")
-        return line, time_label
-
-    anim = FuncAnimation(fig, update, frames=len(frames), interval=50, blit=True)
-    anim.save("wavepacket_tunnelling.gif", writer=PillowWriter(fps=20))
-    plt.close()
-    print("\nSaved quantum_summary.png and wavepacket_tunnelling.gif")
+    main()
